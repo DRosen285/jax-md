@@ -12,29 +12,48 @@ from flax import nnx
 from mace_jax.adapters.nnx import resolve_gate_callable
 from mace_jax.modules import interaction_classes, readout_classes
 from mace_jax.modules.models import MACE, ScaleShiftMACE
-from mace_jax.modules.wrapper_ops import CuEquivarianceConfig
+from mace_jax.modules.wrapper_ops import EquivarianceConfig
 
 
 def normalize_cueq_config(
   config: dict[str, Any],
-  cueq_config: CuEquivarianceConfig | None,
-) -> CuEquivarianceConfig | None:
+  cueq_config: EquivarianceConfig | None,
+) -> EquivarianceConfig | None:
+  """Normalize current and legacy serialized equivariance settings.
+
+  Keep the existing cueq_config argument for callers of the model builder.
+  An explicit configuration takes precedence over serialized settings.
+  """
   if cueq_config is not None:
-    return cueq_config
+    if isinstance(cueq_config, EquivarianceConfig):
+      return cueq_config
+    return EquivarianceConfig(cueq_config=cueq_config)
+
+  raw_config = config.get('equivariance_config')
+  if isinstance(raw_config, EquivarianceConfig):
+    return raw_config
+  if isinstance(raw_config, dict):
+    return EquivarianceConfig(**raw_config)
+  if raw_config is not None:
+    raise TypeError('Invalid equivariance_config in model configuration.')
 
   raw_config = config.get('cueq_config')
-  if isinstance(raw_config, CuEquivarianceConfig):
+  if isinstance(raw_config, EquivarianceConfig):
     return raw_config
 
   if isinstance(raw_config, dict):
     raw_config = dict(raw_config)
-    if not raw_config.get('enabled', False):
+    if not raw_config.pop('enabled', False):
       return None
-    return CuEquivarianceConfig(**raw_config)
+    raw_config['backend'] = 'cueq'
+    return EquivarianceConfig(**raw_config)
+
+  if raw_config is not None:
+    return EquivarianceConfig(cueq_config=raw_config)
 
   if config.get('cue_conv_fusion'):
-    return CuEquivarianceConfig(
-      enabled=True,
+    return EquivarianceConfig(
+      backend='cueq',
       optimize_all=True,
       conv_fusion=True,
       layout='mul_ir',
@@ -332,7 +351,7 @@ def prepare_template_data(
 def build_jax_model(
   config: dict[str, Any],
   *,
-  cueq_config: CuEquivarianceConfig | None = None,
+  cueq_config: EquivarianceConfig | None = None,
   rngs: nnx.Rngs | None = None,
 ) -> MACE:
   if rngs is None:
@@ -387,7 +406,7 @@ def build_jax_model(
     ),
     readout_cls=readout(config.get('readout_cls', None)),
     gate=resolve_gate_callable(config.get('gate', None)),
-    cueq_config=cue_config_obj,
+    equivariance_config=cue_config_obj,
   )
 
   if config.get('normalize2mom_consts') is not None:

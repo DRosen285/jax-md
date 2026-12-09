@@ -84,7 +84,7 @@ testing = [
     "netCDF4",
 ]
 mace = [
-    "mace_jax @ git+https://github.com/ACEsuit/mace-jax@fe19806 ; python_version >= '3.11'",
+    "mace_jax @ git+https://github.com/ACEsuit/mace-jax@19cf364a405fcf9f2f82590a98d61bc870e05881 ; python_version >= '3.11'",
     "flax",  # mace-jax builds its modules on flax.nnx
     # mace-jax pins cuequivariance-jax 0.10, which breaks on jax 0.12, and
     # flax.nnx breaks on jax 0.11.1. Only binds here.

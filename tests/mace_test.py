@@ -70,7 +70,9 @@ class MaceTest(absltest.TestCase):
     try:
       from flax import nnx
       from jax_md._nn.mace import model_builder
-    except ImportError as err:
+    except ModuleNotFoundError as err:
+      if err.name not in ('flax', 'mace_jax'):
+        raise
       cls.import_error = err
       return
 
@@ -87,6 +89,76 @@ class MaceTest(absltest.TestCase):
       self.skipTest(
         f'MACE-JAX dependencies are not installed: {self.import_error}'
       )
+
+  def test_equivariance_config_normalization(self):
+    self.skip_if_missing_mace_jax()
+    from mace_jax.modules.wrapper_ops import EquivarianceConfig
+    from jax_md._nn.mace.model_builder import normalize_cueq_config
+
+    self.assertIsNone(normalize_cueq_config({}, None))
+    self.assertIsNone(
+      normalize_cueq_config({'cueq_config': {'enabled': False}}, None)
+    )
+    legacy = {
+      'enabled': True,
+      'layout': 'mul_ir',
+      'group': 'O3',
+      'optimize_channelwise': True,
+      'conv_fusion': True,
+    }
+    normalized = normalize_cueq_config({'cueq_config': legacy}, None)
+    assert normalized is not None
+    self.assertEqual(normalized.backend, 'cueq')
+    self.assertTrue(normalized.optimize_channelwise)
+    self.assertTrue(normalized.conv_fusion)
+    self.assertTrue(legacy['enabled'])
+    fusion = normalize_cueq_config({'cue_conv_fusion': True}, None)
+    assert fusion is not None
+    self.assertEqual(fusion.backend, 'cueq')
+    self.assertTrue(fusion.optimize_all)
+    self.assertTrue(fusion.conv_fusion)
+    reference = EquivarianceConfig(backend='jax')
+    self.assertIs(
+      normalize_cueq_config({'cueq_config': legacy}, reference), reference
+    )
+    current = normalize_cueq_config(
+      {'equivariance_config': reference.to_dict(), 'cueq_config': legacy},
+      None,
+    )
+    assert current is not None
+    self.assertEqual(current.to_dict(), reference.to_dict())
+
+  def test_explicit_jax_config_energy_and_force(self):
+    self.skip_if_missing_mace_jax()
+    from flax import nnx
+    from mace_jax.modules.wrapper_ops import EquivarianceConfig
+    from jax_md._nn.mace import model_builder
+
+    model = model_builder.build_jax_model(
+      self.config,
+      cueq_config=EquivarianceConfig(backend='jax'),
+      rngs=nnx.Rngs(0),
+    )
+    box = jnp.array([3.0, 3.0, 3.0], dtype=jnp.float32)
+    R = jnp.array([[0.5, 0.5, 0.5], [1.2, 0.5, 0.5]], dtype=jnp.float32)
+    for fmt in (partition.Dense, partition.Sparse):
+      values = []
+      for candidate in (self.model, model):
+        neighbor_fn, energy_fn = make_mace_energy(
+          box,
+          fractional_coordinates=False,
+          model=candidate,
+          config=self.config,
+          z_atomic=jnp.array([1, 1], dtype=jnp.int32),
+          format=fmt,
+        )
+        neighbors = neighbor_fn.allocate(R)
+        values.append(
+          jax.value_and_grad(lambda r: energy_fn(r, neighbor=neighbors))(R)
+        )
+      for actual, expected in zip(values[1], values[0]):
+        self.assertTrue(jnp.all(jnp.isfinite(actual)))
+        self.assertTrue(jnp.allclose(actual, expected, rtol=1e-5, atol=1e-6))
 
   def test_fractional_matrix_box_runs(self):
     self.skip_if_missing_mace_jax()
